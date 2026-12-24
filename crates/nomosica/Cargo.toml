@@ -1,0 +1,22 @@
+[package]
+name = "nomosica"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Adaptive trajectory-corridor, dual-mode rule and evolvable probe governor above Acativa and Hook-Engine"
+readme = "../../README.md"
+keywords = ["agent", "governance", "trajectory", "rules", "runtime"]
+categories = ["data-structures", "rust-patterns"]
+
+[[bin]]
+name = "nomosica"
+path = "src/bin/nomosica.rs"
+
+[dependencies]
+rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
