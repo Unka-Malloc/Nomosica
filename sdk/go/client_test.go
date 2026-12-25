@@ -124,4 +124,64 @@ func TestEndToEndRuleAndProbeCalculus(t *testing.T) {
 	if err := client.ApplyRuleOp(ctx, "floor.no_destructive_git", "deactivate"); err == nil {
 		t.Fatalf("expected pinned rule deactivation to be refused")
 	}
+
+	if _, err := client.BindAnchor(ctx, nomosica.BindAnchorRequest{
+		AnchorID:   "anchor-observability",
+		OriginHint: "observability baseline",
+		GoalHint:   "export latest evaluation metrics",
+		OriginVec:  []float32{0, 0},
+		GoalVec:    []float32{1, 0},
+	}); err != nil {
+		t.Fatalf("BindAnchor observability failed: %v", err)
+	}
+	elapsedMS := uint64(800)
+	budgetMS := uint64(1000)
+	activeLanes := uint32(1)
+	laneLimit := uint32(2)
+	observedReport, err := client.EvaluateTurn(ctx, "anchor-observability", nomosica.TurnFacts{
+		PodID:                "worker-observability",
+		Summary:              "orthogonal drift with rework",
+		StateVec:             []float32{0.45, 0.55},
+		ElapsedMS:            &elapsedMS,
+		BudgetMS:             &budgetMS,
+		ReworkedUnits:        2,
+		TotalUnits:           4,
+		ActiveLanes:          &activeLanes,
+		ProductiveLaneLimit:  &laneLimit,
+		CoordinationOverhead: 0.05,
+		ChecksPassed:         1,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateTurn observability failed: %v", err)
+	}
+	if observedReport.Efficiency == nil || observedReport.Efficiency.Topology.Action != "split" {
+		t.Fatalf("expected split efficiency assessment, got %+v", observedReport.Efficiency)
+	}
+
+	snapshot, err := client.EvaluationSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("EvaluationSnapshot failed: %v", err)
+	}
+	if snapshot.Schema != "nomosica.observation.v1" {
+		t.Fatalf("unexpected snapshot schema: %s", snapshot.Schema)
+	}
+	var anchorSnapshot *nomosica.AnchorEvaluationSnapshot
+	for i := range snapshot.Anchors {
+		if snapshot.Anchors[i].AnchorID == "anchor-observability" {
+			anchorSnapshot = &snapshot.Anchors[i]
+			break
+		}
+	}
+	if anchorSnapshot == nil {
+		t.Fatalf("missing observability anchor snapshot: %+v", snapshot.Anchors)
+	}
+	if anchorSnapshot.LatestEvaluation == nil || anchorSnapshot.LatestEvaluation.TopologyAction != "split" {
+		t.Fatalf("missing latest split evaluation: %+v", anchorSnapshot.LatestEvaluation)
+	}
+	if anchorSnapshot.TopologySignalCounts.Split != 1 || snapshot.TopologySignalCounts.Split != 1 {
+		t.Fatalf("unexpected topology counts anchor=%+v total=%+v", anchorSnapshot.TopologySignalCounts, snapshot.TopologySignalCounts)
+	}
+	if len(snapshot.RuleGains) < 2 || len(snapshot.ProbeSNRs) < 2 {
+		t.Fatalf("expected rule gain and probe SNR series, got rules=%d probes=%d", len(snapshot.RuleGains), len(snapshot.ProbeSNRs))
+	}
 }

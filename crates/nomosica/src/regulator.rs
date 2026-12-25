@@ -7,6 +7,7 @@ use crate::model::{
     LifecycleChange, LifecycleOp, LifecycleState, MachinePredicateBinding, PodGovernanceBundle,
     ProbeKind, PromotionProposal, ToolPredicate, TurnFacts, WelfordStats, apply_lifecycle_op,
 };
+use crate::observability::EvaluationSnapshot;
 use crate::prompt_envelope::compile_prompt_envelope;
 use crate::store::{
     EvalWrite, Store, get_promotion_tx, insert_evaluation, mark_promotion_status_tx, read_anchor,
@@ -240,6 +241,10 @@ impl Governor {
             };
             Ok(record)
         })
+    }
+
+    pub fn evaluation_snapshot(&self) -> Result<EvaluationSnapshot> {
+        crate::observability::evaluation_snapshot(&self.store)
     }
 
     pub fn compile_bundle(&self, anchor_id: &str, pod_id: &str) -> Result<PodGovernanceBundle> {
@@ -634,6 +639,12 @@ impl Governor {
                     dev_norm: proj.deviation_norm,
                     radius_bound: anchor.radius_bound,
                     regime,
+                    topology_action: efficiency
+                        .as_ref()
+                        .map(|assessment| assessment.topology.action),
+                    rule_gain_score: efficiency
+                        .as_ref()
+                        .map(|assessment| assessment.rule_gain_score),
                 },
             )?;
 

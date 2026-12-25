@@ -235,6 +235,83 @@ type EfficiencyAssessment struct {
 	Breakdown     EfficiencyBreakdown `json:"breakdown"`
 }
 
+type GovernanceScope struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key,omitempty"`
+}
+
+type TopologySignalCounts struct {
+	Aggregate uint64 `json:"aggregate"`
+	Disperse  uint64 `json:"disperse"`
+	Join      uint64 `json:"join"`
+	Split     uint64 `json:"split"`
+}
+
+type LatestEvaluationSnapshot struct {
+	EvalSeq        uint64   `json:"eval_seq"`
+	PodID          string   `json:"pod_id"`
+	StepEffective  bool     `json:"step_effective"`
+	ProbeQuality   float64  `json:"probe_quality"`
+	DeviationNorm  float64  `json:"deviation_norm"`
+	RadiusBound    float64  `json:"radius_bound"`
+	Regime         string   `json:"regime"`
+	TopologyAction string   `json:"topology_action,omitempty"`
+	RuleGainScore  *float64 `json:"rule_gain_score,omitempty"`
+}
+
+type AnchorEvaluationSnapshot struct {
+	AnchorID             string                    `json:"anchor_id"`
+	SettlementKey        string                    `json:"settlement_key"`
+	EvalSeq              uint64                    `json:"eval_seq"`
+	LastProgress         float64                   `json:"last_progress"`
+	DeviationNorm        float64                   `json:"deviation_norm"`
+	RadiusBound          float64                   `json:"radius_bound"`
+	DeviationPressure    float64                   `json:"deviation_pressure"`
+	StableStreak         uint32                    `json:"stable_streak"`
+	IneffectiveStreak    uint32                    `json:"ineffective_streak"`
+	LatestEvaluation     *LatestEvaluationSnapshot `json:"latest_evaluation,omitempty"`
+	TopologySignalCounts TopologySignalCounts      `json:"topology_signal_counts"`
+}
+
+type RuleGainSnapshot struct {
+	RuleID              string          `json:"rule_id"`
+	Scope               GovernanceScope `json:"scope"`
+	State               string          `json:"state"`
+	Pinned              bool            `json:"pinned"`
+	GainEMA             float64         `json:"gain_ema"`
+	Activations         uint32          `json:"activations"`
+	PositiveSettlements uint32          `json:"positive_settlements"`
+}
+
+type ProbeSNRSnapshot struct {
+	ProbeID     string          `json:"probe_id"`
+	Scope       GovernanceScope `json:"scope"`
+	State       string          `json:"state"`
+	Pinned      bool            `json:"pinned"`
+	Kind        json.RawMessage `json:"kind"`
+	Weight      float64         `json:"weight"`
+	SNRScore    float64         `json:"snr_score"`
+	SampleCount uint64          `json:"sample_count"`
+}
+
+type SnapshotTotals struct {
+	Anchors     uint64 `json:"anchors"`
+	Evaluations uint64 `json:"evaluations"`
+	Rules       uint64 `json:"rules"`
+	Probes      uint64 `json:"probes"`
+}
+
+type EvaluationSnapshot struct {
+	Schema               string                     `json:"schema"`
+	Engine               string                     `json:"engine"`
+	Version              string                     `json:"version"`
+	Anchors              []AnchorEvaluationSnapshot `json:"anchors"`
+	RuleGains            []RuleGainSnapshot         `json:"rule_gains"`
+	ProbeSNRs            []ProbeSNRSnapshot         `json:"probe_snrs"`
+	TopologySignalCounts TopologySignalCounts       `json:"topology_signal_counts"`
+	Totals               SnapshotTotals             `json:"totals"`
+}
+
 func Binary() string {
 	if v := strings.TrimSpace(os.Getenv("NOMOSICA_BIN")); v != "" {
 		return v
@@ -376,6 +453,12 @@ func (c *Client) EvaluateTurn(ctx context.Context, anchorID string, facts TurnFa
 func (c *Client) EvaluateEfficiency(ctx context.Context, input EfficiencyInput) (EfficiencyAssessment, error) {
 	var out EfficiencyAssessment
 	err := c.call(ctx, "evaluate_efficiency", input, &out)
+	return out, err
+}
+
+func (c *Client) EvaluationSnapshot(ctx context.Context) (EvaluationSnapshot, error) {
+	var out EvaluationSnapshot
+	err := c.call(ctx, "evaluation_snapshot", map[string]any{}, &out)
 	return out, err
 }
 

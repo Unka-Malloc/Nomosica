@@ -1,6 +1,7 @@
 use crate::NomosicaError;
 use crate::efficiency::{EfficiencyInput, evaluate_efficiency};
 use crate::model::{GovernedRule, LifecycleOp, TurnFacts};
+use crate::observability::OBSERVATION_SCHEMA;
 use crate::regulator::{BindAnchorRequest, Governor};
 use crate::synthesizer::HeuristicSynthesizer;
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,7 @@ fn dispatch_op(gov: &mut Governor, op: &str, payload: Value) -> crate::Result<Va
             "engine": "nomosica",
             "role": "rule_and_probe_calculus",
             "version": env!("CARGO_PKG_VERSION"),
+            "observation_schema": OBSERVATION_SCHEMA,
         })),
         "seed_defaults" => {
             gov.seed_defaults()?;
@@ -132,6 +134,10 @@ fn dispatch_op(gov: &mut Governor, op: &str, payload: Value) -> crate::Result<Va
             let input: EfficiencyInput = serde_json::from_value(payload)?;
             let report = evaluate_efficiency(&input)?;
             Ok(serde_json::to_value(report)?)
+        }
+        "evaluation_snapshot" | "observation_snapshot" => {
+            let snapshot = gov.evaluation_snapshot()?;
+            Ok(serde_json::to_value(snapshot)?)
         }
         "get_anchor" => {
             let args: AnchorIdArgs = serde_json::from_value(payload)?;

@@ -177,6 +177,18 @@ impl TopologyAction {
             Self::Split => "split",
         }
     }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "aggregate" => Ok(Self::Aggregate),
+            "disperse" => Ok(Self::Disperse),
+            "join" => Ok(Self::Join),
+            "split" => Ok(Self::Split),
+            other => Err(NomosicaError::InvalidArgument(format!(
+                "unknown topology action: {other}"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

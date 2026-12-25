@@ -1,3 +1,4 @@
+use crate::efficiency::TopologyAction;
 use crate::model::{
     AnchorRecord, CalculusConfig, GovernanceScope, GovernedProbe, GovernedRule, LifecycleState,
     ProbeKind, PromotionProposal, ToolPredicate, TurnFacts, WelfordStats,
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS nomosica_evaluations (
     dev_norm REAL NOT NULL,
     radius_bound REAL NOT NULL,
     regime TEXT NOT NULL,
+    topology_action TEXT,
+    rule_gain_score REAL,
     raw_facts_json TEXT NOT NULL,
     PRIMARY KEY (anchor_id, eval_seq),
     FOREIGN KEY (anchor_id) REFERENCES nomosica_anchors(anchor_id) ON DELETE CASCADE
@@ -88,17 +91,41 @@ CREATE TABLE IF NOT EXISTS nomosica_promotions (
 );
 "#;
 
-fn migrate_rule_predicate_column(conn: &Connection) -> Result<()> {
-    let mut stmt = conn.prepare("PRAGMA table_info(nomosica_rules)")?;
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let columns = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(columns)
+}
+
+fn migrate_rule_predicate_column(conn: &Connection) -> Result<()> {
+    let columns = table_columns(conn, "nomosica_rules")?;
     let has_legacy = columns.iter().any(|c| c == "ahe_predicate_json");
     let has_current = columns.iter().any(|c| c == "machine_predicate_json");
     if has_legacy && !has_current {
         conn.execute(
             "ALTER TABLE nomosica_rules
              RENAME COLUMN ahe_predicate_json TO machine_predicate_json",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn migrate_evaluation_metric_columns(conn: &Connection) -> Result<()> {
+    let columns = table_columns(conn, "nomosica_evaluations")?;
+    if !columns.iter().any(|c| c == "topology_action") {
+        conn.execute(
+            "ALTER TABLE nomosica_evaluations
+             ADD COLUMN topology_action TEXT",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|c| c == "rule_gain_score") {
+        conn.execute(
+            "ALTER TABLE nomosica_evaluations
+             ADD COLUMN rule_gain_score REAL",
             [],
         )?;
     }
@@ -121,6 +148,29 @@ pub(crate) struct EvalWrite<'a> {
     pub dev_norm: f64,
     pub radius_bound: f64,
     pub regime: &'a str,
+    pub topology_action: Option<TopologyAction>,
+    pub rule_gain_score: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluationMetricRow {
+    pub anchor_id: String,
+    pub eval_seq: u64,
+    pub pod_id: String,
+    pub step_effective: bool,
+    pub probe_quality: f64,
+    pub deviation_norm: f64,
+    pub radius_bound: f64,
+    pub regime: String,
+    pub topology_action: Option<TopologyAction>,
+    pub rule_gain_score: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologySignalCountRow {
+    pub anchor_id: String,
+    pub action: TopologyAction,
+    pub count: u64,
 }
 
 pub struct Store {
@@ -145,6 +195,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_rule_predicate_column(&conn)?;
+        migrate_evaluation_metric_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -187,6 +238,101 @@ impl Store {
     pub fn get_anchor(&self, anchor_id: &str) -> Result<AnchorRecord> {
         read_anchor(&self.conn, anchor_id)?
             .ok_or_else(|| NomosicaError::NotFound(format!("anchor {anchor_id}")))
+    }
+
+    pub fn list_anchors(&self) -> Result<Vec<AnchorRecord>> {
+        read_anchors(&self.conn)
+    }
+
+    pub fn list_rules(&self) -> Result<Vec<GovernedRule>> {
+        read_all_rules(&self.conn)
+    }
+
+    pub fn list_probes(&self) -> Result<Vec<GovernedProbe>> {
+        read_all_probes(&self.conn)
+    }
+
+    pub fn latest_evaluation_rows(&self) -> Result<Vec<EvaluationMetricRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.anchor_id, e.eval_seq, e.pod_id, e.step_effective, e.probe_quality,
+                    e.dev_norm, e.radius_bound, e.regime, e.topology_action, e.rule_gain_score
+             FROM nomosica_evaluations e
+             INNER JOIN (
+                 SELECT anchor_id, MAX(eval_seq) AS max_seq
+                 FROM nomosica_evaluations
+                 GROUP BY anchor_id
+             ) latest ON latest.anchor_id = e.anchor_id AND latest.max_seq = e.eval_seq
+             ORDER BY e.anchor_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i32>(3)? != 0,
+                row.get::<_, f64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<f64>>(9)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let r = item?;
+            out.push(EvaluationMetricRow {
+                anchor_id: r.0,
+                eval_seq: r.1,
+                pod_id: r.2,
+                step_effective: r.3,
+                probe_quality: r.4,
+                deviation_norm: r.5,
+                radius_bound: r.6,
+                regime: r.7,
+                topology_action: match r.8 {
+                    Some(action) => Some(TopologyAction::parse(&action)?),
+                    None => None,
+                },
+                rule_gain_score: r.9,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn topology_signal_count_rows(&self) -> Result<Vec<TopologySignalCountRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT anchor_id, topology_action, COUNT(*)
+             FROM nomosica_evaluations
+             WHERE topology_action IS NOT NULL
+             GROUP BY anchor_id, topology_action
+             ORDER BY anchor_id ASC, topology_action ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u64>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (anchor_id, action, count) = item?;
+            out.push(TopologySignalCountRow {
+                anchor_id,
+                action: TopologyAction::parse(&action)?,
+                count,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn count_evaluations(&self) -> Result<u64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM nomosica_evaluations", [], |row| {
+                row.get::<_, u64>(0)
+            })?)
     }
 
     pub fn list_visible_rules(
@@ -298,8 +444,8 @@ pub(crate) fn insert_evaluation(tx: &Transaction<'_>, ev: &EvalWrite<'_>) -> Res
     tx.execute(
         "INSERT INTO nomosica_evaluations (
             anchor_id, eval_seq, pod_id, state_vec, step_effective,
-            probe_quality, dev_norm, radius_bound, regime, raw_facts_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            probe_quality, dev_norm, radius_bound, regime, topology_action, rule_gain_score, raw_facts_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             ev.anchor_id,
             ev.eval_seq,
@@ -310,6 +456,8 @@ pub(crate) fn insert_evaluation(tx: &Transaction<'_>, ev: &EvalWrite<'_>) -> Res
             ev.dev_norm,
             ev.radius_bound,
             ev.regime,
+            ev.topology_action.map(|action| action.as_str()),
+            ev.rule_gain_score,
             raw_json,
         ],
     )?;
@@ -452,6 +600,59 @@ pub(crate) fn mark_promotion_status_tx(
         params![proposal_id, status],
     )?;
     Ok(())
+}
+
+pub(crate) fn read_anchors(conn: &Connection) -> Result<Vec<AnchorRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT anchor_id, settlement_key, origin_hint, goal_hint,
+                allowed_prefixes_json, origin_vec, goal_vec, last_state_vec,
+                last_proj_s, last_dev_norm, radius_bound, eval_seq, stable_streak, ineffective_streak, config_json
+         FROM nomosica_anchors
+         ORDER BY anchor_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Vec<u8>>(5)?,
+            row.get::<_, Vec<u8>>(6)?,
+            row.get::<_, Vec<u8>>(7)?,
+            row.get::<_, f64>(8)?,
+            row.get::<_, f64>(9)?,
+            row.get::<_, f64>(10)?,
+            row.get::<_, u64>(11)?,
+            row.get::<_, u32>(12)?,
+            row.get::<_, u32>(13)?,
+            row.get::<_, String>(14)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        let t = item?;
+        let allowed_prefixes: Vec<String> = serde_json::from_str(&t.4)?;
+        let config: CalculusConfig = serde_json::from_str(&t.14)?;
+        out.push(AnchorRecord {
+            anchor_id: t.0,
+            settlement_key: t.1,
+            origin_hint: t.2,
+            goal_hint: t.3,
+            allowed_prefixes,
+            origin_vec: decode_f32_le(&t.5)?,
+            goal_vec: decode_f32_le(&t.6)?,
+            last_state_vec: decode_f32_le(&t.7)?,
+            last_proj_s: t.8,
+            last_dev_norm: t.9,
+            radius_bound: t.10,
+            eval_seq: t.11,
+            stable_streak: t.12,
+            ineffective_streak: t.13,
+            config,
+        });
+    }
+    Ok(out)
 }
 
 pub(crate) fn read_anchor(conn: &Connection, anchor_id: &str) -> Result<Option<AnchorRecord>> {
@@ -624,6 +825,40 @@ pub(crate) fn read_borrowable_settlement_rules(
     Ok(out)
 }
 
+pub(crate) fn read_all_rules(conn: &Connection) -> Result<Vec<GovernedRule>> {
+    let mut stmt = conn.prepare(
+        "SELECT rule_id, scope_kind, scope_key, pinned, state, machine_predicate_json,
+                prompt_clause, target_vec, gain_ema, activations, positive_settlements,
+                ttl_turns, inactive_turns, cooldown_until_eval
+         FROM nomosica_rules
+         WHERE state != 'deleted'
+         ORDER BY pinned DESC, gain_ema DESC, rule_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i32>(3)? != 0,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, Vec<u8>>(7)?,
+            row.get::<_, f64>(8)?,
+            row.get::<_, u32>(9)?,
+            row.get::<_, u32>(10)?,
+            row.get::<_, Option<u32>>(11)?,
+            row.get::<_, u32>(12)?,
+            row.get::<_, u64>(13)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(decode_rule_tuple(item?)?);
+    }
+    Ok(out)
+}
+
 type RuleRowTuple = (
     String,
     String,
@@ -732,6 +967,36 @@ pub(crate) fn read_visible_probes(
     Ok(out)
 }
 
+pub(crate) fn read_all_probes(conn: &Connection) -> Result<Vec<GovernedProbe>> {
+    let mut stmt = conn.prepare(
+        "SELECT probe_id, scope_kind, scope_key, pinned, state, probe_kind_json,
+                weight, stats_json, snr_score, ttl_turns, inactive_turns
+         FROM nomosica_probes
+         WHERE state != 'deleted'
+         ORDER BY pinned DESC, snr_score DESC, probe_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i32>(3)? != 0,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, f64>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, f64>(8)?,
+            row.get::<_, Option<u32>>(9)?,
+            row.get::<_, u32>(10)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(decode_probe_tuple(item?)?);
+    }
+    Ok(out)
+}
+
 type ProbeRowTuple = (
     String,
     String,
@@ -800,5 +1065,32 @@ mod tests {
             .unwrap();
         assert!(columns.iter().any(|c| c == "machine_predicate_json"));
         assert!(!columns.iter().any(|c| c == "ahe_predicate_json"));
+    }
+
+    #[test]
+    fn legacy_evaluation_table_gains_observability_columns_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE nomosica_evaluations (
+                anchor_id TEXT NOT NULL,
+                eval_seq INTEGER NOT NULL,
+                pod_id TEXT NOT NULL,
+                state_vec BLOB NOT NULL,
+                step_effective INTEGER NOT NULL,
+                probe_quality REAL NOT NULL,
+                dev_norm REAL NOT NULL,
+                radius_bound REAL NOT NULL,
+                regime TEXT NOT NULL,
+                raw_facts_json TEXT NOT NULL,
+                PRIMARY KEY (anchor_id, eval_seq)
+            );",
+        )
+        .unwrap();
+
+        migrate_evaluation_metric_columns(&conn).unwrap();
+
+        let columns = table_columns(&conn, "nomosica_evaluations").unwrap();
+        assert!(columns.iter().any(|c| c == "topology_action"));
+        assert!(columns.iter().any(|c| c == "rule_gain_score"));
     }
 }

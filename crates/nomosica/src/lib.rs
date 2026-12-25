@@ -1,5 +1,6 @@
 pub mod efficiency;
 pub mod model;
+pub mod observability;
 pub mod prompt_envelope;
 pub mod protocol;
 pub mod regulator;
