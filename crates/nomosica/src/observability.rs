@@ -250,7 +250,7 @@ impl EvaluationSnapshot {
             &mut out,
             &mut remaining,
             &mut truncated,
-            "nomosica_topology_signals_total",
+            "nomosica_topology_signals",
             "Persisted count of topology adjustment signals emitted by evaluations.",
             "counter",
             topology_samples,
@@ -440,10 +440,15 @@ fn append_family(
     }
     let _ = writeln!(out, "# HELP {name} {help}");
     let _ = writeln!(out, "# TYPE {name} {kind}");
+    let sample_name = if kind == "counter" {
+        format!("{name}_total")
+    } else {
+        name.to_string()
+    };
     for sample in samples.into_iter().take(emit_count) {
         let _ = writeln!(
             out,
-            "{name}{} {}",
+            "{sample_name}{} {}",
             render_labels(&sample.labels),
             sample.value
         );

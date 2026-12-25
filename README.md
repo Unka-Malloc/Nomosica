@@ -36,6 +36,17 @@ Telostate / Host Goal Owner ──(bind/reanchor O, G + outcome truth)──┐
 - `crates/nomosica` — core library (`vector`, `model`, `efficiency`, `observability`, `prompt_envelope`, `regulator`, `store`, `protocol`) and the `nomosica` CLI (`serve`, `bind`, `bundle`, `evaluate`, `anchor`, `snapshot`, `efficiency`).
 - `sdk/go` — zero-dependency Go client speaking `nomosica.runtime.v1` NDJSON over stdio while preserving host environment fidelity (`os.Environ()`).
 
+## Read-only observability snapshot
+
+Hosts can export the latest durable evaluation snapshot without adding any observability library or network listener to Nomosica:
+
+```sh
+nomosica snapshot --db state.sqlite                 # structured JSON
+nomosica snapshot --db state.sqlite --openmetrics   # bounded OpenMetrics 1.x text
+```
+
+The runtime protocol exposes the same read-only projection as `evaluation_snapshot`, and the Go SDK exposes it as `EvaluationSnapshot`. The JSON schema is `nomosica.observation.v1`; the OpenMetrics rendering is deterministic and exports at most 512 domain series, with `nomosica_export_truncated` reporting whether the bound was hit. Gauge families cover anchor deviation, deviation pressure, corridor radius, latest probe quality, latest pure rule gain, current rule gain EMA and probe SNR. Persisted topology-signal totals use the OpenMetrics 1.x counter convention: family metadata is `nomosica_topology_signals`, while samples are exported as `nomosica_topology_signals_total` with `anchor_id`, `settlement_key` and `signal` labels. Metera or another host remains responsible for transport, authentication and scrape access control.
+
 ## License
 
 Apache-2.0. See [`LICENSE`](LICENSE).

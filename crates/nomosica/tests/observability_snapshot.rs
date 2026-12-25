@@ -5,6 +5,7 @@ use nomosica::protocol::handle_line;
 use nomosica::regulator::{BindAnchorRequest, Governor};
 use nomosica::store::Store;
 use nomosica::synthesizer::HeuristicSynthesizer;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn governed_fixture() -> Governor {
     let mut gov = Governor::new(Store::open_in_memory().unwrap());
@@ -147,10 +148,12 @@ fn openmetrics_rendering_is_deterministic_bounded_and_zero_dependency() {
     assert!(first.contains("nomosica_anchor_deviation_norm"));
     assert!(first.contains("nomosica_rule_gain"));
     assert!(first.contains("nomosica_probe_snr"));
-    assert!(first.contains("nomosica_topology_signals_total"));
-    assert!(first.contains("signal=\"split\"} 1"));
+    assert!(first.contains("# TYPE nomosica_topology_signals counter\n"));
+    assert!(
+        first.contains("nomosica_topology_signals_total{anchor_id=\"obs.anchor\",settlement_key=\"settle.obs.anchor\",signal=\"split\"} 1")
+    );
     assert!(first.contains("nomosica_export_truncated 0"));
-    assert!(first.ends_with("# EOF\n"));
+    assert_openmetrics_family_conformance(&first);
 }
 
 #[test]
@@ -203,4 +206,102 @@ fn topology_counts_and_latest_metrics_survive_store_reopen() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+}
+
+fn assert_openmetrics_family_conformance(text: &str) {
+    assert!(text.ends_with("# EOF\n"), "exposition must end with EOF");
+    let mut help_families = BTreeSet::new();
+    let mut family_types = BTreeMap::new();
+    let mut sample_names = Vec::new();
+    let mut eof_seen = false;
+
+    for (index, line) in text.lines().enumerate() {
+        let line_number = index + 1;
+        assert!(!eof_seen, "line {line_number} appears after EOF");
+        if line == "# EOF" {
+            eof_seen = true;
+            continue;
+        }
+        if let Some(metadata) = line.strip_prefix("# HELP ") {
+            let name = metadata.split_whitespace().next().unwrap_or_default();
+            assert!(
+                !name.is_empty(),
+                "HELP line {line_number} lacks a family name"
+            );
+            assert!(
+                help_families.insert(name.to_string()),
+                "duplicate HELP metadata for {name}"
+            );
+        } else if let Some(metadata) = line.strip_prefix("# TYPE ") {
+            let mut parts = metadata.split_whitespace();
+            let name = parts.next().unwrap_or_default();
+            let kind = parts.next().unwrap_or_default();
+            assert!(
+                !name.is_empty() && !kind.is_empty() && parts.next().is_none(),
+                "malformed TYPE metadata at line {line_number}"
+            );
+            assert!(
+                matches!(
+                    kind,
+                    "unknown"
+                        | "counter"
+                        | "gauge"
+                        | "stateset"
+                        | "info"
+                        | "histogram"
+                        | "gaugehistogram"
+                        | "summary"
+                ),
+                "unknown TYPE {kind} at line {line_number}"
+            );
+            assert!(
+                family_types
+                    .insert(name.to_string(), kind.to_string())
+                    .is_none(),
+                "duplicate TYPE metadata for {name}"
+            );
+        } else if line.starts_with('#') {
+            panic!("unexpected metadata line {line_number}: {line}");
+        } else {
+            let end = line.find(['{', ' ', '\t']).unwrap_or(line.len());
+            assert!(end > 0, "sample line {line_number} lacks a metric name");
+            sample_names.push(line[..end].to_string());
+        }
+    }
+
+    assert!(eof_seen, "exposition lacks EOF");
+    assert_eq!(
+        help_families.len(),
+        family_types.len(),
+        "HELP and TYPE family sets differ"
+    );
+    for name in family_types.keys() {
+        assert!(
+            help_families.contains(name),
+            "missing HELP metadata for {name}"
+        );
+    }
+    for sample in &sample_names {
+        let owners = family_types
+            .iter()
+            .filter(|(name, kind)| sample_belongs_to_family(sample, name, kind))
+            .count();
+        assert_eq!(owners, 1, "sample {sample} has no unique owning family");
+    }
+    for (name, kind) in &family_types {
+        assert!(
+            sample_names
+                .iter()
+                .any(|sample| sample_belongs_to_family(sample, name, kind)),
+            "family {name} has no samples"
+        );
+    }
+}
+
+fn sample_belongs_to_family(sample: &str, family_name: &str, kind: &str) -> bool {
+    if kind == "counter" {
+        sample.strip_suffix("_total") == Some(family_name)
+    } else {
+        sample == family_name
+    }
 }
