@@ -85,15 +85,20 @@ type AnchorRecord struct {
 	EvalSeq       uint64  `json:"eval_seq"`
 }
 
+type MachinePredicateBinding struct {
+	RuleID    string          `json:"rule_id"`
+	Predicate json.RawMessage `json:"predicate"`
+}
+
 type PodGovernanceBundle struct {
-	AnchorID       string          `json:"anchor_id"`
-	SettlementKey  string          `json:"settlement_key"`
-	PodID          string          `json:"pod_id"`
-	RadiusBound    float64         `json:"radius_bound"`
-	ActiveRuleIDs  []string        `json:"active_rule_ids"`
-	ActiveProbeIDs []string        `json:"active_probe_ids"`
-	PromptEnvelope string          `json:"prompt_envelope"`
-	AHEProgram     json.RawMessage `json:"ahe_program"`
+	AnchorID          string                    `json:"anchor_id"`
+	SettlementKey     string                    `json:"settlement_key"`
+	PodID             string                    `json:"pod_id"`
+	RadiusBound       float64                   `json:"radius_bound"`
+	ActiveRuleIDs     []string                  `json:"active_rule_ids"`
+	ActiveProbeIDs    []string                  `json:"active_probe_ids"`
+	PromptEnvelope    string                    `json:"prompt_envelope"`
+	MachinePredicates []MachinePredicateBinding `json:"machine_predicates"`
 }
 
 type TurnFacts struct {
@@ -112,6 +117,13 @@ type TurnFacts struct {
 	ActiveTokens            uint64    `json:"active_tokens"`
 	IdleTokens              uint64    `json:"idle_tokens"`
 	EscapedDefect           bool      `json:"escaped_defect"`
+	ElapsedMS               *uint64   `json:"elapsed_ms,omitempty"`
+	BudgetMS                *uint64   `json:"budget_ms,omitempty"`
+	ReworkedUnits           uint32    `json:"reworked_units,omitempty"`
+	TotalUnits              uint32    `json:"total_units,omitempty"`
+	ActiveLanes             *uint32   `json:"active_lanes,omitempty"`
+	ProductiveLaneLimit     *uint32   `json:"productive_lane_limit,omitempty"`
+	CoordinationOverhead    float64   `json:"coordination_overhead_ratio,omitempty"`
 }
 
 type LifecycleChange struct {
@@ -133,17 +145,94 @@ type PromotionProposal struct {
 }
 
 type EvaluationReport struct {
-	AnchorID           string              `json:"anchor_id"`
-	SettlementKey      string              `json:"settlement_key"`
-	EvalSeq            uint64              `json:"eval_seq"`
-	StepEffective      bool                `json:"step_effective"`
-	ProbeQuality       float64             `json:"probe_quality"`
-	DeviationNorm      float64             `json:"deviation_norm"`
-	RadiusBound        float64             `json:"radius_bound"`
-	Regime             string              `json:"regime"`
-	AnomalyTriggered   bool                `json:"anomaly_triggered"`
-	Changes            []LifecycleChange   `json:"changes"`
-	PromotionProposals []PromotionProposal `json:"promotion_proposals"`
+	AnchorID           string                `json:"anchor_id"`
+	SettlementKey      string                `json:"settlement_key"`
+	EvalSeq            uint64                `json:"eval_seq"`
+	StepEffective      bool                  `json:"step_effective"`
+	ProbeQuality       float64               `json:"probe_quality"`
+	DeviationNorm      float64               `json:"deviation_norm"`
+	RadiusBound        float64               `json:"radius_bound"`
+	Regime             string                `json:"regime"`
+	AnomalyTriggered   bool                  `json:"anomaly_triggered"`
+	Changes            []LifecycleChange     `json:"changes"`
+	PromotionProposals []PromotionProposal   `json:"promotion_proposals"`
+	Efficiency         *EfficiencyAssessment `json:"efficiency,omitempty"`
+}
+
+type GoalAnchorObservation struct {
+	Origin          []float32 `json:"origin"`
+	Goal            []float32 `json:"goal"`
+	PreviousState   []float32 `json:"previous_state"`
+	CurrentState    []float32 `json:"current_state"`
+	DeviationBudget float64   `json:"deviation_budget"`
+}
+
+type ExecutionTiming struct {
+	ElapsedMS uint64 `json:"elapsed_ms"`
+	BudgetMS  uint64 `json:"budget_ms"`
+}
+
+type ReworkFacts struct {
+	ReworkedUnits uint32 `json:"reworked_units"`
+	TotalUnits    uint32 `json:"total_units"`
+}
+
+type FanoutFacts struct {
+	ActiveLanes               uint32  `json:"active_lanes"`
+	ProductiveLaneLimit       uint32  `json:"productive_lane_limit"`
+	CoordinationOverheadRatio float64 `json:"coordination_overhead_ratio"`
+}
+
+type TopologyThresholds struct {
+	SplitDeviationPressure   float64 `json:"split_deviation_pressure"`
+	SplitReworkRatio         float64 `json:"split_rework_ratio"`
+	JoinFanoutPressure       float64 `json:"join_fanout_pressure"`
+	JoinCoordinationOverhead float64 `json:"join_coordination_overhead"`
+	StagnationProgressDelta  float64 `json:"stagnation_progress_delta"`
+	StagnationElapsedRatio   float64 `json:"stagnation_elapsed_ratio"`
+	AggregateProgressDelta   float64 `json:"aggregate_progress_delta"`
+	AggregateProbeSNR        float64 `json:"aggregate_probe_snr"`
+}
+
+type EfficiencyInput struct {
+	Anchor     GoalAnchorObservation `json:"anchor"`
+	ProbeSNR   float64               `json:"probe_snr"`
+	Execution  ExecutionTiming       `json:"execution"`
+	Rework     *ReworkFacts          `json:"rework,omitempty"`
+	Fanout     *FanoutFacts          `json:"fanout,omitempty"`
+	Thresholds *TopologyThresholds   `json:"thresholds,omitempty"`
+}
+
+type TopologyScores struct {
+	Aggregate float64 `json:"aggregate"`
+	Disperse  float64 `json:"disperse"`
+	Join      float64 `json:"join"`
+	Split     float64 `json:"split"`
+}
+
+type TopologyDirective struct {
+	Action    string         `json:"action"`
+	Intensity float64        `json:"intensity"`
+	Scores    TopologyScores `json:"scores"`
+	Rationale []string       `json:"rationale"`
+}
+
+type EfficiencyBreakdown struct {
+	ProgressDelta             float64 `json:"progress_delta"`
+	ProgressVelocity          float64 `json:"progress_velocity"`
+	ElapsedRatio              float64 `json:"elapsed_ratio"`
+	DeviationNorm             float64 `json:"deviation_norm"`
+	DeviationPressure         float64 `json:"deviation_pressure"`
+	ProbeConfidence           float64 `json:"probe_confidence"`
+	ReworkRatio               float64 `json:"rework_ratio"`
+	FanoutPressure            float64 `json:"fanout_pressure"`
+	CoordinationOverheadRatio float64 `json:"coordination_overhead_ratio"`
+}
+
+type EfficiencyAssessment struct {
+	RuleGainScore float64             `json:"rule_gain_score"`
+	Topology      TopologyDirective   `json:"topology"`
+	Breakdown     EfficiencyBreakdown `json:"breakdown"`
 }
 
 func Binary() string {
@@ -281,6 +370,12 @@ func (c *Client) EvaluateTurn(ctx context.Context, anchorID string, facts TurnFa
 		"anchor_id": anchorID,
 		"facts":     facts,
 	}, &out)
+	return out, err
+}
+
+func (c *Client) EvaluateEfficiency(ctx context.Context, input EfficiencyInput) (EfficiencyAssessment, error) {
+	var out EfficiencyAssessment
+	err := c.call(ctx, "evaluate_efficiency", input, &out)
 	return out, err
 }
 

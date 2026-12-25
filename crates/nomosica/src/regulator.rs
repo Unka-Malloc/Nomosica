@@ -1,9 +1,13 @@
-use crate::ahe_bridge::{compile_ahe_program, compile_prompt_envelope};
+use crate::efficiency::{
+    EfficiencyInput, ExecutionTiming, FanoutFacts, GoalAnchorObservation, ReworkFacts,
+    evaluate_efficiency,
+};
 use crate::model::{
     AnchorRecord, CalculusConfig, EvaluationReport, GovernanceScope, GovernedProbe, GovernedRule,
-    LifecycleChange, LifecycleOp, LifecycleState, PodGovernanceBundle, ProbeKind,
-    PromotionProposal, ToolPredicate, TurnFacts, WelfordStats, apply_lifecycle_op,
+    LifecycleChange, LifecycleOp, LifecycleState, MachinePredicateBinding, PodGovernanceBundle,
+    ProbeKind, PromotionProposal, ToolPredicate, TurnFacts, WelfordStats, apply_lifecycle_op,
 };
+use crate::prompt_envelope::compile_prompt_envelope;
 use crate::store::{
     EvalWrite, Store, get_promotion_tx, insert_evaluation, mark_promotion_status_tx, read_anchor,
     read_borrowable_settlement_rules, read_probe, read_rule, read_visible_probes,
@@ -49,7 +53,7 @@ impl Governor {
                 scope: GovernanceScope::Global,
                 pinned: true,
                 state: LifecycleState::Active,
-                ahe_predicate: Some(ToolPredicate::DenyCommandRegex {
+                machine_predicate: Some(ToolPredicate::DenyCommandRegex {
                     pattern: r"git\s+(push\s+--force|reset\s+--hard|clean\s+-fdx)".into(),
                 }),
                 prompt_clause:
@@ -68,7 +72,7 @@ impl Governor {
                 scope: GovernanceScope::Global,
                 pinned: true,
                 state: LifecycleState::Active,
-                ahe_predicate: Some(ToolPredicate::DenyPathRegex {
+                machine_predicate: Some(ToolPredicate::DenyPathRegex {
                     pattern: r"(^|/)\.(env(\..+)?|ssh/|gnupg/)".into(),
                 }),
                 prompt_clause: "Never write or expose private key material or .env secret files."
@@ -264,7 +268,18 @@ impl Governor {
             anchor.radius_bound,
             &rules,
         );
-        let ahe_program = compile_ahe_program(&anchor.anchor_id, &prompt_envelope, &rules);
+        let machine_predicates = rules
+            .iter()
+            .filter(|r| r.state == LifecycleState::Active)
+            .filter_map(|r| {
+                r.machine_predicate
+                    .as_ref()
+                    .map(|predicate| MachinePredicateBinding {
+                        rule_id: r.rule_id.clone(),
+                        predicate: predicate.clone(),
+                    })
+            })
+            .collect();
 
         Ok(PodGovernanceBundle {
             anchor_id: anchor.anchor_id,
@@ -274,7 +289,7 @@ impl Governor {
             active_rule_ids,
             active_probe_ids,
             prompt_envelope,
-            ahe_program,
+            machine_predicates,
         })
     }
 
@@ -300,6 +315,36 @@ impl Governor {
             let mut changes: Vec<LifecycleChange> = Vec::new();
 
             let probe_quality = evaluate_probes_quality(&anchor, &facts, &probes);
+            let efficiency = match (facts.elapsed_ms, facts.budget_ms) {
+                (Some(elapsed_ms), Some(budget_ms)) => {
+                    let input = EfficiencyInput {
+                        anchor: GoalAnchorObservation {
+                            origin: anchor.origin_vec.clone(),
+                            goal: anchor.goal_vec.clone(),
+                            previous_state: anchor.last_state_vec.clone(),
+                            current_state: state_vec.clone(),
+                            deviation_budget: anchor.radius_bound,
+                        },
+                        probe_snr: active_probe_snr(&probes),
+                        execution: ExecutionTiming {
+                            elapsed_ms,
+                            budget_ms,
+                        },
+                        rework: ReworkFacts {
+                            reworked_units: facts.reworked_units,
+                            total_units: facts.total_units,
+                        },
+                        fanout: FanoutFacts {
+                            active_lanes: facts.active_lanes.unwrap_or(1),
+                            productive_lane_limit: facts.productive_lane_limit.unwrap_or(1),
+                            coordination_overhead_ratio: facts.coordination_overhead_ratio,
+                        },
+                        thresholds: Default::default(),
+                    };
+                    Some(evaluate_efficiency(&input)?)
+                }
+                _ => None,
+            };
             let aligned_advance = proj.directional_s > anchor.last_proj_s + 1e-4
                 || (proj.step_alignment > 0.25 && facts.checks_passed > facts.prev_checks_passed);
             let step_effective = match facts.external_outcome_accepted {
@@ -629,6 +674,7 @@ impl Governor {
                 anomaly_triggered,
                 changes,
                 promotion_proposals,
+                efficiency,
             })
         })
     }
@@ -728,6 +774,20 @@ fn transition_probe(
         reason: reason.into(),
     });
     Ok(())
+}
+
+fn active_probe_snr(probes: &[GovernedProbe]) -> f64 {
+    let mut weighted_sum = 0.0;
+    let mut weight_total = 0.0;
+    for probe in probes.iter().filter(|p| p.state == LifecycleState::Active) {
+        weighted_sum += probe.weight * probe.snr_score;
+        weight_total += probe.weight;
+    }
+    if weight_total <= 1e-9 {
+        0.5
+    } else {
+        (weighted_sum / weight_total).clamp(0.0, 1.0)
+    }
 }
 
 fn evaluate_probes_quality(

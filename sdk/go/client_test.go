@@ -2,7 +2,6 @@ package nomosica_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,12 +55,40 @@ func TestEndToEndRuleAndProbeCalculus(t *testing.T) {
 		t.Fatalf("expected seeded floor rules, got %v", bundle.ActiveRuleIDs)
 	}
 
-	var aheProg map[string]any
-	if err := json.Unmarshal(bundle.AHEProgram, &aheProg); err != nil {
-		t.Fatalf("invalid AHE JSON program: %v", err)
+	if len(bundle.MachinePredicates) == 0 {
+		t.Fatalf("expected hook-neutral machine predicates in bundle")
 	}
-	if aheProg["name"] != "nomosica.anchor-batch-1" {
-		t.Fatalf("unexpected AHE program name: %v", aheProg["name"])
+	foundFloorPredicate := false
+	for _, binding := range bundle.MachinePredicates {
+		if binding.RuleID == "floor.no_destructive_git" {
+			foundFloorPredicate = true
+		}
+	}
+	if !foundFloorPredicate {
+		t.Fatalf("expected floor rule predicate, got %+v", bundle.MachinePredicates)
+	}
+
+	assessment, err := client.EvaluateEfficiency(ctx, nomosica.EfficiencyInput{
+		Anchor: nomosica.GoalAnchorObservation{
+			Origin:          []float32{0, 0},
+			Goal:            []float32{1, 0},
+			PreviousState:   []float32{0.2, 0},
+			CurrentState:    []float32{0.45, 0.55},
+			DeviationBudget: 0.2,
+		},
+		ProbeSNR:  0.95,
+		Execution: nomosica.ExecutionTiming{ElapsedMS: 800, BudgetMS: 1000},
+		Rework:    &nomosica.ReworkFacts{ReworkedUnits: 2, TotalUnits: 4},
+		Fanout:    &nomosica.FanoutFacts{ActiveLanes: 1, ProductiveLaneLimit: 2, CoordinationOverheadRatio: 0.05},
+	})
+	if err != nil {
+		t.Fatalf("EvaluateEfficiency failed: %v", err)
+	}
+	if assessment.Topology.Action != "split" {
+		t.Fatalf("expected split topology signal, got %s", assessment.Topology.Action)
+	}
+	if assessment.RuleGainScore >= 0 {
+		t.Fatalf("expected negative rule gain for deviation, got %f", assessment.RuleGainScore)
 	}
 
 	driftReport, err := client.EvaluateTurn(ctx, "anchor-batch-1", nomosica.TurnFacts{

@@ -1,3 +1,5 @@
+use nomosica::efficiency::EfficiencyInput;
+use nomosica::efficiency::evaluate_efficiency;
 use nomosica::model::TurnFacts;
 use nomosica::protocol::handle_line;
 use nomosica::regulator::{BindAnchorRequest, Governor};
@@ -25,6 +27,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     if matches!(cmd, "-h" | "--help" | "help") {
         print_usage();
+        return Ok(());
+    }
+
+    if matches!(cmd, "efficiency" | "evaluate-efficiency") {
+        let raw = flag_value(&args, "--json").ok_or("missing --json <EfficiencyInput>")?;
+        let input: EfficiencyInput = serde_json::from_str(&raw)?;
+        let out = evaluate_efficiency(&input)?;
+        println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
 
@@ -83,6 +93,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn print_usage() {
     println!(
-        "Usage: nomosica <serve|bind|bundle|evaluate|anchor> --db <sqlite-path> [--anchor <id>] [--pod <id>] [--json <payload>]"
+        "Usage: nomosica <serve|bind|bundle|evaluate|anchor> --db <sqlite-path> [--anchor <id>] [--pod <id>] [--json <payload>]
+       nomosica efficiency --json <EfficiencyInput>"
     );
 }

@@ -1,3 +1,4 @@
+use crate::efficiency::EfficiencyAssessment;
 use crate::{NomosicaError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -197,7 +198,7 @@ pub struct GovernedRule {
     pub scope: GovernanceScope,
     pub pinned: bool,
     pub state: LifecycleState,
-    pub ahe_predicate: Option<ToolPredicate>,
+    pub machine_predicate: Option<ToolPredicate>,
     pub prompt_clause: String,
     pub target_vec: Vec<f32>,
     pub gain_ema: f64,
@@ -310,6 +311,20 @@ pub struct TurnFacts {
     pub idle_tokens: u64,
     #[serde(default)]
     pub escaped_defect: bool,
+    #[serde(default, alias = "execution_elapsed_ms")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(default, alias = "execution_budget_ms", alias = "duration_budget_ms")]
+    pub budget_ms: Option<u64>,
+    #[serde(default)]
+    pub reworked_units: u32,
+    #[serde(default)]
+    pub total_units: u32,
+    #[serde(default)]
+    pub active_lanes: Option<u32>,
+    #[serde(default)]
+    pub productive_lane_limit: Option<u32>,
+    #[serde(default)]
+    pub coordination_overhead_ratio: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +348,12 @@ pub struct PromotionProposal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachinePredicateBinding {
+    pub rule_id: String,
+    pub predicate: ToolPredicate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PodGovernanceBundle {
     pub anchor_id: String,
     pub settlement_key: String,
@@ -341,7 +362,7 @@ pub struct PodGovernanceBundle {
     pub active_rule_ids: Vec<String>,
     pub active_probe_ids: Vec<String>,
     pub prompt_envelope: String,
-    pub ahe_program: serde_json::Value,
+    pub machine_predicates: Vec<MachinePredicateBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,4 +378,6 @@ pub struct EvaluationReport {
     pub anomaly_triggered: bool,
     pub changes: Vec<LifecycleChange>,
     pub promotion_proposals: Vec<PromotionProposal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<EfficiencyAssessment>,
 }

@@ -1,4 +1,5 @@
 use crate::NomosicaError;
+use crate::efficiency::{EfficiencyInput, evaluate_efficiency};
 use crate::model::{GovernedRule, LifecycleOp, TurnFacts};
 use crate::regulator::{BindAnchorRequest, Governor};
 use crate::synthesizer::HeuristicSynthesizer;
@@ -125,6 +126,11 @@ fn dispatch_op(gov: &mut Governor, op: &str, payload: Value) -> crate::Result<Va
         "evaluate_turn" => {
             let args: EvaluateArgs = serde_json::from_value(payload)?;
             let report = gov.evaluate_turn(&args.anchor_id, args.facts, &synth)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "evaluate_efficiency" => {
+            let input: EfficiencyInput = serde_json::from_value(payload)?;
+            let report = evaluate_efficiency(&input)?;
             Ok(serde_json::to_value(report)?)
         }
         "get_anchor" => {

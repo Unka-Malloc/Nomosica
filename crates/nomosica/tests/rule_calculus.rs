@@ -128,7 +128,7 @@ fn failing_verification_marks_step_ineffective_even_when_vector_aligns() {
 }
 
 #[test]
-fn high_deviation_tightens_and_compiles_valid_ahe_program_then_relaxes_when_stable() {
+fn high_deviation_tightens_and_exposes_hook_neutral_predicates_then_relaxes_when_stable() {
     let mut gov = test_gov();
     let cfg = CalculusConfig {
         initial_radius: 0.35,
@@ -191,9 +191,18 @@ fn high_deviation_tightens_and_compiles_valid_ahe_program_then_relaxes_when_stab
             .iter()
             .any(|id| id.starts_with("trial.scope_fence."))
     );
-    let handlers = bundle.ahe_program["handlers"].as_array().unwrap();
-    assert!(handlers.iter().any(|h| h["on"] == "session_start"));
-    assert!(handlers.iter().any(|h| h["on"] == "pre_tool_use"));
+    assert!(
+        bundle
+            .machine_predicates
+            .iter()
+            .any(|binding| binding.rule_id.starts_with("trial.scope_fence."))
+    );
+    assert!(
+        bundle
+            .machine_predicates
+            .iter()
+            .any(|binding| binding.rule_id == "floor.no_destructive_git")
+    );
 
     let steady1 = gov
         .evaluate_turn(
@@ -328,7 +337,7 @@ fn vector_borrowing_and_async_global_promotion_flow() {
             scope: GovernanceScope::Settlement(s1.settlement_key.clone()),
             pinned: false,
             state: LifecycleState::Added,
-            ahe_predicate: Some(ToolPredicate::AllowPathPrefixes {
+            machine_predicate: Some(ToolPredicate::AllowPathPrefixes {
                 prefixes: vec!["pkg/".into()],
             }),
             prompt_clause: "Keep edits inside pkg/.".into(),
