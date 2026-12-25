@@ -82,6 +82,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let out = gov.store.get_anchor(&aid)?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
+        "snapshot" => {
+            let out = gov.evaluation_snapshot()?;
+            if args.iter().any(|arg| arg == "--openmetrics") {
+                print!("{}", out.to_openmetrics());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
+        }
         other => return Err(format!("unknown subcommand: {other}").into()),
     }
     Ok(())
@@ -93,7 +101,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn print_usage() {
     println!(
-        "Usage: nomosica <serve|bind|bundle|evaluate|anchor> --db <sqlite-path> [--anchor <id>] [--pod <id>] [--json <payload>]
+        "Usage: nomosica <serve|bind|bundle|evaluate|anchor|snapshot> --db <sqlite-path> [--anchor <id>] [--pod <id>] [--json <payload>] [--openmetrics]
        nomosica efficiency --json <EfficiencyInput>"
     );
 }
