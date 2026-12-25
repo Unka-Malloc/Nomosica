@@ -1,6 +1,6 @@
 use nomosica::efficiency::{
-    EfficiencyInput, ExecutionTiming, FanoutFacts, GoalAnchorObservation, ReworkFacts,
-    TopologyAction, evaluate_efficiency,
+    EfficiencyAssessment, EfficiencyInput, EfficiencyMeasurements, ExecutionTiming, FanoutFacts,
+    GoalAnchorObservation, ReworkFacts, TopologyAction, evaluate_efficiency, evaluate_measurements,
 };
 use nomosica::model::TurnFacts;
 use nomosica::protocol::handle_line;
@@ -46,6 +46,37 @@ fn normal_fanout() -> FanoutFacts {
         active_lanes: 1,
         productive_lane_limit: 2,
         coordination_overhead_ratio: 0.05,
+    }
+}
+
+fn assert_assessment_finite(out: &EfficiencyAssessment) {
+    for (name, value) in [
+        ("rule_gain_score", out.rule_gain_score),
+        ("topology.intensity", out.topology.intensity),
+        ("topology.scores.aggregate", out.topology.scores.aggregate),
+        ("topology.scores.disperse", out.topology.scores.disperse),
+        ("topology.scores.join", out.topology.scores.join),
+        ("topology.scores.split", out.topology.scores.split),
+        ("breakdown.progress_delta", out.breakdown.progress_delta),
+        (
+            "breakdown.progress_velocity",
+            out.breakdown.progress_velocity,
+        ),
+        ("breakdown.elapsed_ratio", out.breakdown.elapsed_ratio),
+        ("breakdown.deviation_norm", out.breakdown.deviation_norm),
+        (
+            "breakdown.deviation_pressure",
+            out.breakdown.deviation_pressure,
+        ),
+        ("breakdown.probe_confidence", out.breakdown.probe_confidence),
+        ("breakdown.rework_ratio", out.breakdown.rework_ratio),
+        ("breakdown.fanout_pressure", out.breakdown.fanout_pressure),
+        (
+            "breakdown.coordination_overhead_ratio",
+            out.breakdown.coordination_overhead_ratio,
+        ),
+    ] {
+        assert!(value.is_finite(), "{name} must be finite, got {value}");
     }
 }
 
@@ -114,6 +145,63 @@ fn deviation_and_rework_emit_split_signal_and_negative_rule_gain() {
     assert_eq!(first.topology.action, TopologyAction::Split);
     assert!(first.topology.intensity > 0.0);
     assert!(first.rule_gain_score < 0.0);
+}
+
+#[test]
+fn normal_budget_reports_unsaturated_deviation_pressure() {
+    let input = input_for([0.20, 0.0], [0.45, 0.55], 800, normal_fanout(), no_rework());
+    let out = evaluate_efficiency(&input).unwrap();
+
+    assert_assessment_finite(&out);
+    assert!(out.breakdown.deviation_pressure > 2.74);
+    assert!(out.breakdown.deviation_pressure < 2.76);
+}
+
+#[test]
+fn subnormal_deviation_budget_saturates_pressure_and_serializes_as_json_number() {
+    let mut input = input_for([0.20, 0.0], [0.45, 0.55], 800, normal_fanout(), no_rework());
+    input.anchor.deviation_budget = 1e-320;
+    let first = evaluate_efficiency(&input).unwrap();
+    let second = evaluate_efficiency(&input).unwrap();
+
+    assert_eq!(first, second);
+    assert_assessment_finite(&first);
+    assert_eq!(first.breakdown.deviation_pressure, f64::MAX);
+    assert_eq!(first.topology.action, TopologyAction::Split);
+    assert_eq!(first.topology.intensity, 1.0);
+
+    let json = serde_json::to_value(&first).unwrap();
+    assert!(json["breakdown"]["deviation_pressure"].is_number());
+}
+
+#[test]
+fn extreme_finite_measurements_never_emit_non_finite_derived_values() {
+    let measurements = EfficiencyMeasurements {
+        progress_delta: -f64::MAX,
+        deviation_norm: f64::MAX,
+        deviation_budget: f64::from_bits(1),
+        probe_snr: 1.0,
+        execution: ExecutionTiming {
+            elapsed_ms: 0,
+            budget_ms: 1,
+        },
+        rework: ReworkFacts {
+            reworked_units: u32::MAX,
+            total_units: u32::MAX,
+        },
+        fanout: FanoutFacts {
+            active_lanes: u32::MAX,
+            productive_lane_limit: 1,
+            coordination_overhead_ratio: 1.0,
+        },
+        thresholds: Default::default(),
+    };
+    let out = evaluate_measurements(&measurements).unwrap();
+
+    assert_assessment_finite(&out);
+    assert_eq!(out.breakdown.deviation_pressure, f64::MAX);
+    assert!(out.rule_gain_score >= -1.0);
+    assert!(out.rule_gain_score <= 1.0);
 }
 
 #[test]

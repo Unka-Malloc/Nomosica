@@ -240,11 +240,18 @@ pub fn evaluate_measurements(
         ));
     }
 
-    let elapsed_ratio =
-        (measurements.execution.elapsed_ms as f64) / (measurements.execution.budget_ms as f64);
-    let progress_velocity =
-        measurements.progress_delta / elapsed_ratio.max(MIN_ELAPSED_RATIO_FOR_RATE);
-    let deviation_pressure = measurements.deviation_norm.max(0.0) / measurements.deviation_budget;
+    let elapsed_ratio = saturating_div(
+        measurements.execution.elapsed_ms as f64,
+        measurements.execution.budget_ms as f64,
+    );
+    let progress_velocity = saturating_div(
+        measurements.progress_delta,
+        elapsed_ratio.max(MIN_ELAPSED_RATIO_FOR_RATE),
+    );
+    let deviation_pressure = saturating_div(
+        measurements.deviation_norm.max(0.0),
+        measurements.deviation_budget,
+    );
     let probe_confidence = measurements.probe_snr.clamp(0.0, 1.0);
     let rework_ratio = measurements.rework.ratio();
     let fanout_pressure = (measurements.fanout.active_lanes as f64)
@@ -348,15 +355,17 @@ pub fn evaluate_measurements(
 
     let time_overrun = (elapsed_ratio - 1.0).clamp(0.0, 2.0);
     let fanout_excess = (fanout_pressure - 1.0).clamp(0.0, 2.0);
-    let raw_gain = progress_velocity
-        - 0.75 * deviation_pressure.min(2.0)
-        - 0.50 * rework_ratio
-        - 0.35 * time_overrun
-        - 0.20 * fanout_excess;
+    let raw_gain = saturate_nonfinite(
+        progress_velocity
+            - 0.75 * deviation_pressure.min(2.0)
+            - 0.50 * rework_ratio
+            - 0.35 * time_overrun
+            - 0.20 * fanout_excess,
+    );
     let unit_gain = raw_gain / (1.0 + raw_gain.abs());
     let rule_gain_score = (unit_gain * probe_confidence).clamp(-1.0, 1.0);
 
-    Ok(EfficiencyAssessment {
+    let assessment = EfficiencyAssessment {
         rule_gain_score,
         topology: TopologyDirective {
             action,
@@ -375,7 +384,9 @@ pub fn evaluate_measurements(
             fanout_pressure,
             coordination_overhead_ratio,
         },
-    })
+    };
+    validate_assessment_finite(&assessment)?;
+    Ok(assessment)
 }
 
 fn default_deviation_budget() -> f64 {
@@ -384,6 +395,68 @@ fn default_deviation_budget() -> f64 {
 
 fn default_probe_snr() -> f64 {
     0.50
+}
+
+fn saturating_div(numerator: f64, denominator: f64) -> f64 {
+    saturate_nonfinite(numerator / denominator)
+}
+
+fn saturate_nonfinite(value: f64) -> f64 {
+    if value == f64::INFINITY {
+        f64::MAX
+    } else if value == f64::NEG_INFINITY {
+        -f64::MAX
+    } else {
+        value
+    }
+}
+
+fn validate_assessment_finite(assessment: &EfficiencyAssessment) -> Result<()> {
+    validate_finite_scalar("rule_gain_score", assessment.rule_gain_score)?;
+    validate_finite_scalar("topology.intensity", assessment.topology.intensity)?;
+    validate_finite_scalar(
+        "topology.scores.aggregate",
+        assessment.topology.scores.aggregate,
+    )?;
+    validate_finite_scalar(
+        "topology.scores.disperse",
+        assessment.topology.scores.disperse,
+    )?;
+    validate_finite_scalar("topology.scores.join", assessment.topology.scores.join)?;
+    validate_finite_scalar("topology.scores.split", assessment.topology.scores.split)?;
+    validate_finite_scalar(
+        "breakdown.progress_delta",
+        assessment.breakdown.progress_delta,
+    )?;
+    validate_finite_scalar(
+        "breakdown.progress_velocity",
+        assessment.breakdown.progress_velocity,
+    )?;
+    validate_finite_scalar(
+        "breakdown.elapsed_ratio",
+        assessment.breakdown.elapsed_ratio,
+    )?;
+    validate_finite_scalar(
+        "breakdown.deviation_norm",
+        assessment.breakdown.deviation_norm,
+    )?;
+    validate_finite_scalar(
+        "breakdown.deviation_pressure",
+        assessment.breakdown.deviation_pressure,
+    )?;
+    validate_finite_scalar(
+        "breakdown.probe_confidence",
+        assessment.breakdown.probe_confidence,
+    )?;
+    validate_finite_scalar("breakdown.rework_ratio", assessment.breakdown.rework_ratio)?;
+    validate_finite_scalar(
+        "breakdown.fanout_pressure",
+        assessment.breakdown.fanout_pressure,
+    )?;
+    validate_finite_scalar(
+        "breakdown.coordination_overhead_ratio",
+        assessment.breakdown.coordination_overhead_ratio,
+    )
 }
 
 fn validate_thresholds(thresholds: &TopologyThresholds) -> Result<()> {

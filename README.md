@@ -6,7 +6,7 @@ A host-agnostic Rust runtime and Go SDK. Nomosica evaluates the marginal effecti
 
 Nomosica owns neither long-horizon product goals (`Telostate` / host domain) nor dynamic collaboration workflow state machines (`Acativa`). External goal owners project read-only `(O, G)` reference anchors into Nomosica; Nomosica measures orthogonal drift ($\mathbf{e}_\perp$), computes rule marginal gain and probe signal-to-noise ratio (Welford SNR), and emits hook-neutral machine predicates plus prompt envelopes. Per-harness hook lowering and execution remain outside Nomosica, so the core has no hardcoded hook JSON program or fixed workflow preset.
 
-Nomosica also exposes a pure efficiency/goal-deviation calculus. Given a goal-anchor observation, probe SNR, execution timing, rework, and fan-out facts, `evaluate_efficiency` deterministically returns a rule gain score and one of the `aggregate`, `disperse`, `join`, or `split` topology adjustment signals with auditable evidence scores.
+Nomosica also exposes a pure efficiency/goal-deviation calculus. Given a goal-anchor observation, probe SNR, execution timing, rework, and fan-out facts, `evaluate_efficiency` deterministically returns a rule gain score and one of the `aggregate`, `disperse`, `join`, or `split` topology adjustment signals with auditable evidence scores. Derived arithmetic uses a documented saturation policy: overflowing magnitudes saturate at the maximum finite `f64` magnitude with sign preserved, and any remaining non-finite derived value is rejected instead of serialized as JSON `null`.
 
 ## Architecture
 

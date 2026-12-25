@@ -2,6 +2,7 @@ package nomosica_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,7 +69,7 @@ func TestEndToEndRuleAndProbeCalculus(t *testing.T) {
 		t.Fatalf("expected floor rule predicate, got %+v", bundle.MachinePredicates)
 	}
 
-	assessment, err := client.EvaluateEfficiency(ctx, nomosica.EfficiencyInput{
+	efficiencyInput := nomosica.EfficiencyInput{
 		Anchor: nomosica.GoalAnchorObservation{
 			Origin:          []float32{0, 0},
 			Goal:            []float32{1, 0},
@@ -80,7 +81,8 @@ func TestEndToEndRuleAndProbeCalculus(t *testing.T) {
 		Execution: nomosica.ExecutionTiming{ElapsedMS: 800, BudgetMS: 1000},
 		Rework:    &nomosica.ReworkFacts{ReworkedUnits: 2, TotalUnits: 4},
 		Fanout:    &nomosica.FanoutFacts{ActiveLanes: 1, ProductiveLaneLimit: 2, CoordinationOverheadRatio: 0.05},
-	})
+	}
+	assessment, err := client.EvaluateEfficiency(ctx, efficiencyInput)
 	if err != nil {
 		t.Fatalf("EvaluateEfficiency failed: %v", err)
 	}
@@ -89,6 +91,18 @@ func TestEndToEndRuleAndProbeCalculus(t *testing.T) {
 	}
 	if assessment.RuleGainScore >= 0 {
 		t.Fatalf("expected negative rule gain for deviation, got %f", assessment.RuleGainScore)
+	}
+
+	efficiencyInput.Anchor.DeviationBudget = 1e-320
+	saturated, err := client.EvaluateEfficiency(ctx, efficiencyInput)
+	if err != nil {
+		t.Fatalf("EvaluateEfficiency subnormal budget failed: %v", err)
+	}
+	if math.IsNaN(saturated.Breakdown.DeviationPressure) || math.IsInf(saturated.Breakdown.DeviationPressure, 0) {
+		t.Fatalf("expected finite saturated deviation pressure, got %g", saturated.Breakdown.DeviationPressure)
+	}
+	if saturated.Breakdown.DeviationPressure != math.MaxFloat64 {
+		t.Fatalf("expected MaxFloat64 saturation, got %g", saturated.Breakdown.DeviationPressure)
 	}
 
 	driftReport, err := client.EvaluateTurn(ctx, "anchor-batch-1", nomosica.TurnFacts{
