@@ -17,8 +17,8 @@ higher-level runtimes and host orchestrators:
   - Neither `Acativa` nor `Nomosica` owns long-horizon product goals; external
     goal owners project read-only `(O, G)` reference anchors into `Nomosica`.
 - `Hook-Engine` (`ahe`) retains per-harness hook lowering and execution.
-  Nomosica compiles active dual-mode rules into valid `ahe` JSON programs and
-  prompt envelopes rather than inventing a parallel per-harness hook runner.
+  Nomosica emits hook-neutral machine predicates and prompt envelopes; it must
+  not hardcode per-harness hook JSON programs or fixed workflow presets.
 - Constitutional floor rules (`pinned = true`) are structurally exempt from
   deactivation and deletion regardless of corridor stability.
 - Trial rule/probe synthesis and eviction are strictly non-blocking: local

@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS nomosica_rules (
     scope_key TEXT NOT NULL,
     pinned INTEGER NOT NULL,
     state TEXT NOT NULL,
-    ahe_predicate_json TEXT,
+    machine_predicate_json TEXT,
     prompt_clause TEXT NOT NULL,
     target_vec BLOB NOT NULL,
     gain_ema REAL NOT NULL,
@@ -87,6 +87,23 @@ CREATE TABLE IF NOT EXISTS nomosica_promotions (
     status TEXT NOT NULL
 );
 "#;
+
+fn migrate_rule_predicate_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(nomosica_rules)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let has_legacy = columns.iter().any(|c| c == "ahe_predicate_json");
+    let has_current = columns.iter().any(|c| c == "machine_predicate_json");
+    if has_legacy && !has_current {
+        conn.execute(
+            "ALTER TABLE nomosica_rules
+             RENAME COLUMN ahe_predicate_json TO machine_predicate_json",
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 pub struct AnchorHead {
     pub settlement_key: String,
@@ -127,6 +144,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_rule_predicate_column(&conn)?;
         Ok(Self { conn })
     }
 
@@ -300,13 +318,13 @@ pub(crate) fn insert_evaluation(tx: &Transaction<'_>, ev: &EvalWrite<'_>) -> Res
 
 pub(crate) fn upsert_rule(tx: &Transaction<'_>, rule: &GovernedRule) -> Result<()> {
     let (sk, skey) = rule.scope.to_parts();
-    let pred_json = match &rule.ahe_predicate {
+    let pred_json = match &rule.machine_predicate {
         Some(p) => Some(serde_json::to_string(p)?),
         None => None,
     };
     tx.execute(
         "INSERT INTO nomosica_rules (
-            rule_id, scope_kind, scope_key, pinned, state, ahe_predicate_json,
+            rule_id, scope_kind, scope_key, pinned, state, machine_predicate_json,
             prompt_clause, target_vec, gain_ema, activations, positive_settlements,
             ttl_turns, inactive_turns, cooldown_until_eval
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
@@ -315,7 +333,7 @@ pub(crate) fn upsert_rule(tx: &Transaction<'_>, rule: &GovernedRule) -> Result<(
             scope_key = excluded.scope_key,
             pinned = excluded.pinned,
             state = excluded.state,
-            ahe_predicate_json = excluded.ahe_predicate_json,
+            machine_predicate_json = excluded.machine_predicate_json,
             prompt_clause = excluded.prompt_clause,
             target_vec = excluded.target_vec,
             gain_ema = excluded.gain_ema,
@@ -492,7 +510,7 @@ pub(crate) fn read_anchor(conn: &Connection, anchor_id: &str) -> Result<Option<A
 pub(crate) fn read_rule(conn: &Connection, rule_id: &str) -> Result<Option<GovernedRule>> {
     let raw = conn
         .query_row(
-            "SELECT rule_id, scope_kind, scope_key, pinned, state, ahe_predicate_json,
+            "SELECT rule_id, scope_kind, scope_key, pinned, state, machine_predicate_json,
                     prompt_clause, target_vec, gain_ema, activations, positive_settlements,
                     ttl_turns, inactive_turns, cooldown_until_eval
              FROM nomosica_rules WHERE rule_id = ?1",
@@ -529,7 +547,7 @@ pub(crate) fn read_visible_rules(
     pod_id: &str,
 ) -> Result<Vec<GovernedRule>> {
     let mut stmt = conn.prepare(
-        "SELECT rule_id, scope_kind, scope_key, pinned, state, ahe_predicate_json,
+        "SELECT rule_id, scope_kind, scope_key, pinned, state, machine_predicate_json,
                 prompt_clause, target_vec, gain_ema, activations, positive_settlements,
                 ttl_turns, inactive_turns, cooldown_until_eval
          FROM nomosica_rules
@@ -571,7 +589,7 @@ pub(crate) fn read_borrowable_settlement_rules(
     exclude_settlement: &str,
 ) -> Result<Vec<GovernedRule>> {
     let mut stmt = conn.prepare(
-        "SELECT rule_id, scope_kind, scope_key, pinned, state, ahe_predicate_json,
+        "SELECT rule_id, scope_kind, scope_key, pinned, state, machine_predicate_json,
                 prompt_clause, target_vec, gain_ema, activations, positive_settlements,
                 ttl_turns, inactive_turns, cooldown_until_eval
          FROM nomosica_rules
@@ -624,7 +642,7 @@ type RuleRowTuple = (
 );
 
 fn decode_rule_tuple(r: RuleRowTuple) -> Result<GovernedRule> {
-    let ahe_predicate: Option<ToolPredicate> = match r.5 {
+    let machine_predicate: Option<ToolPredicate> = match r.5 {
         Some(s) => Some(serde_json::from_str(&s)?),
         None => None,
     };
@@ -633,7 +651,7 @@ fn decode_rule_tuple(r: RuleRowTuple) -> Result<GovernedRule> {
         scope: GovernanceScope::from_parts(&r.1, &r.2)?,
         pinned: r.3,
         state: LifecycleState::parse(&r.4)?,
-        ahe_predicate,
+        machine_predicate,
         prompt_clause: r.6,
         target_vec: decode_f32_le(&r.7)?,
         gain_ema: r.8,
@@ -743,4 +761,44 @@ fn decode_probe_tuple(p: ProbeRowTuple) -> Result<GovernedProbe> {
         ttl_turns: p.9,
         inactive_turns: p.10,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_rule_predicate_column_is_renamed_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE nomosica_rules (
+                rule_id TEXT PRIMARY KEY,
+                scope_kind TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                pinned INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                ahe_predicate_json TEXT,
+                prompt_clause TEXT NOT NULL,
+                target_vec BLOB NOT NULL,
+                gain_ema REAL NOT NULL,
+                activations INTEGER NOT NULL,
+                positive_settlements INTEGER NOT NULL,
+                ttl_turns INTEGER,
+                inactive_turns INTEGER NOT NULL,
+                cooldown_until_eval INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+
+        migrate_rule_predicate_column(&conn).unwrap();
+
+        let mut stmt = conn.prepare("PRAGMA table_info(nomosica_rules)").unwrap();
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(columns.iter().any(|c| c == "machine_predicate_json"));
+        assert!(!columns.iter().any(|c| c == "ahe_predicate_json"));
+    }
 }

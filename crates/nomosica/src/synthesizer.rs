@@ -47,7 +47,7 @@ impl AnomalySynthesizer for HeuristicSynthesizer {
                 scope: pod_scope.clone(),
                 pinned: false,
                 state: LifecycleState::Added,
-                ahe_predicate: Some(ToolPredicate::AllowPathPrefixes {
+                machine_predicate: Some(ToolPredicate::AllowPathPrefixes {
                     prefixes: ctx.anchor.allowed_prefixes.clone(),
                 }),
                 prompt_clause: format!(
@@ -73,7 +73,7 @@ impl AnomalySynthesizer for HeuristicSynthesizer {
                 scope: pod_scope.clone(),
                 pinned: false,
                 state: LifecycleState::Added,
-                ahe_predicate: Some(ToolPredicate::MaxRepeatedToolStreak {
+                machine_predicate: Some(ToolPredicate::MaxRepeatedToolStreak {
                     tool_matcher: Some("edit|write".into()),
                     max_streak: 4,
                 }),
@@ -96,7 +96,7 @@ impl AnomalySynthesizer for HeuristicSynthesizer {
                 scope: pod_scope.clone(),
                 pinned: false,
                 state: LifecycleState::Added,
-                ahe_predicate: None,
+                machine_predicate: None,
                 prompt_clause: format!(
                     "Behavior deviated ({:.2}) from reference anchor: {}",
                     ctx.deviation_norm, ctx.anchor.goal_hint
